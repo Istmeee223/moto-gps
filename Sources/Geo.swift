@@ -44,13 +44,64 @@ enum Geo {
             if let pb = prevBearing {
                 var diff = abs(b - pb)
                 if diff > 180 { diff = 360 - diff }
-                turn += diff
+                // Cap per-turn contribution so U-turns / dead-end
+                // backtracking don't score as "curvy".
+                turn += min(diff, 90)
             }
             prevBearing = b
             last = p
         }
         guard dist > 0.5 else { return 0 }
         return turn / dist
+    }
+    /// Count U-turns / dead-end backtracks: heading reversals >140deg
+    /// sampled on >=30m segments. A good loop should have ~0.
+    static func uTurnCount(_ pts: [Coord]) -> Int {
+        guard pts.count > 2 else { return 0 }
+        var count = 0
+        var prevBearing: Double? = nil
+        var last = pts[0]
+        var cooling = 0 // segments to skip after a counted U-turn
+        for p in pts.dropFirst() {
+            let d = haversineKm(last, p)
+            if d < 0.03 { continue }
+            let b = bearingDeg(last, p)
+            if let pb = prevBearing {
+                var diff = abs(b - pb)
+                if diff > 180 { diff = 360 - diff }
+                if cooling > 0 { cooling -= 1 }
+                else if diff > 140 { count += 1; cooling = 3 }
+            }
+            prevBearing = b
+            last = p
+        }
+        return count
+    }
+    /// Km of route that revisits road already travelled >1km earlier
+    /// (dead-end backtracking, same bridge both ways, etc).
+    static func backtrackKm(_ pts: [Coord]) -> Double {
+        guard pts.count > 2 else { return 0 }
+        var samples: [(dist: Double, p: Coord)] = [(0, pts[0])]
+        var acc = 0.0, last = pts[0]
+        for p in pts.dropFirst() {
+            acc += haversineKm(last, p); last = p
+            if acc - samples[samples.count - 1].dist >= 0.05 { samples.append((acc, p)) }
+        }
+        var grid: [String: [(dist: Double, p: Coord)]] = [:]
+        var revisited = 0
+        for s in samples {
+            let gx = Int((s.p.lat / 0.0005).rounded()), gy = Int((s.p.lon / 0.0005).rounded())
+            var hit = false
+            for dx in -1...1 { for dy in -1...1 {
+                for q in grid["\(gx + dx),\(gy + dy)"] ?? [] {
+                    if s.dist - q.dist > 1.0 && haversineKm(s.p, q.p) < 0.04 { hit = true; break }
+                }
+                if hit { break }
+            }; if hit { break } }
+            if hit { revisited += 1 }
+            grid["\(gx),\(gy)", default: []].append(s)
+        }
+        return Double(revisited) * 0.05
     }
     static func offset(_ c: Coord, bearingDeg: Double, km: Double) -> Coord {
         let r = 6371.0
@@ -64,7 +115,9 @@ enum Geo {
     /// Waypoints for a circular loop of approx `km` circumference starting/ending at `start`,
     /// bulging in direction `bearingDeg`.
     static func loopWaypoints(start: Coord, bearingDeg: Double, km: Double) -> [Coord] {
-        let radius = max(1.5, km / (2 * .pi))
+        // Road distance runs well over the circle circumference
+        // (detours, water, motorways), so shrink the circle.
+        let radius = max(1.2, km / (2 * .pi) * 0.6)
         let center = offset(start, bearingDeg: bearingDeg, km: radius)
         var pts: [Coord] = [start]
         for i in 1...5 {

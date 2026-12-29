@@ -36,7 +36,7 @@ let wps = Geo.loopWaypoints(start: akl, bearingDeg: 90, km: 60)
 check("loop wp count 7", wps.count == 7)
 check("loop starts/ends at start", wps.first == akl && wps.last == akl)
 let maxDist = wps.map { Geo.haversineKm(akl, $0) }.max() ?? 0
-check("loop max dist ~19km for 60km loop (got \(maxDist))", maxDist > 14 && maxDist < 24)
+check("loop max dist ~11km for 60km loop (got \(maxDist))", maxDist > 8 && maxDist < 14)
 
 // Offset
 let east10 = Geo.offset(akl, bearingDeg: 90, km: 10)
@@ -66,6 +66,16 @@ check("normal bump no trigger", !Geo.isCrashImpact(gForce: 2, speedKmh: 60))
 check("sudden stop triggers", Geo.isSuddenStop(prevKmh: 80, nowKmh: 2, dtSec: 2))
 check("normal braking no trigger", !Geo.isSuddenStop(prevKmh: 50, nowKmh: 30, dtSec: 2))
 check("slow stop no trigger", !Geo.isSuddenStop(prevKmh: 80, nowKmh: 2, dtSec: 10))
+
+// U-turns: dead-end backtrack counts, normal loop doesn't
+var deadEnd: [Coord] = []
+for i in 0...10 { deadEnd.append(Coord(lat: -36.85 + Double(i) * 0.002, lon: 174.76)) }
+for i in stride(from: 9, through: 0, by: -1) { deadEnd.append(Coord(lat: -36.85 + Double(i) * 0.002, lon: 174.7601)) }
+check("u-turn dead end >= 1 (got \(Geo.uTurnCount(deadEnd)))", Geo.uTurnCount(deadEnd) >= 1)
+check("u-turn straight = 0", Geo.uTurnCount(straight) == 0)
+check("u-turn zigzag = 0 (got \(Geo.uTurnCount(zigzag)))", Geo.uTurnCount(zigzag) == 0)
+check("backtrack dead end > 1km (got \(Geo.backtrackKm(deadEnd)))", Geo.backtrackKm(deadEnd) > 1)
+check("backtrack straight = 0", Geo.backtrackKm(straight) == 0)
 
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
 print("ALL TESTS PASSED")

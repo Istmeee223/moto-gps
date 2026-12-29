@@ -69,9 +69,12 @@ struct OSRMResponse: Decodable {
 }
 
 enum Router {
-    static func route(through waypoints: [Coord], alternatives: Bool = false) async throws -> [RouteInfo] {
+    static func route(through waypoints: [Coord], alternatives: Bool = false, noUTurnAtWaypoints: Bool = false) async throws -> [RouteInfo] {
         let coords = waypoints.map { "\($0.lon),\($0.lat)" }.joined(separator: ";")
         var urlStr = "https://router.project-osrm.org/route/v1/driving/\(coords)?overview=full&geometries=geojson&steps=false"
+        // Stops OSRM sending you down a dead-end street to a waypoint
+        // and U-turning back out the way you came.
+        if noUTurnAtWaypoints { urlStr += "&continue_straight=true" }
         if alternatives { urlStr += "&alternatives=3" }
         guard let url = URL(string: urlStr) else { throw RoutingError.badResponse }
         var req = URLRequest(url: url)
@@ -112,7 +115,7 @@ enum Router {
         for bearing in ordered {
             let wps = Geo.loopWaypoints(start: start, bearingDeg: bearing, km: targetKm)
             do {
-                if let r = try await route(through: wps).first { results.append(r) }
+                if let r = try await route(through: wps, noUTurnAtWaypoints: true).first { results.append(r) }
             } catch { lastError = error }
             if results.count >= 6 { break }
         }
@@ -121,7 +124,10 @@ enum Router {
         func score(_ r: RouteInfo) -> Double {
             let ratio = r.distanceKm / max(1, targetKm)
             let penalty = ratio < 0.6 || ratio > 1.7 ? 0.45 : (ratio < 0.8 || ratio > 1.35 ? 0.75 : 1.0)
-            return r.bendiness * penalty
+            // Heavy penalty for U-turns and revisited/backtracked road.
+            let uTurnPenalty = pow(0.6, Double(Geo.uTurnCount(r.points)))
+            let backtrackPenalty = exp(-Geo.backtrackKm(r.points) / 1.5)
+            return r.bendiness * penalty * uTurnPenalty * backtrackPenalty
         }
         return results.sorted { score($0) > score($1) }
     }
@@ -296,12 +302,19 @@ struct MapView: UIViewRepresentable {
     var destination: Coord?
     var headingUp: Bool
     var follow: Bool
+    @Binding var zoomDistance: Double // camera distance in metres, user-adjustable
     var onTap: (Coord) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onTap: onTap) }
 
     final class Coordinator: NSObject, MKMapViewDelegate {
         var onTap: (Coord) -> Void
+        var onZoomChange: ((Double) -> Void)? = nil
+        func mapView(_ map: MKMapView, regionDidChangeAnimated animated: Bool) {
+            // Keep the stored zoom in sync with pinch/button changes so
+            // follow mode never snaps back to a fixed zoom.
+            onZoomChange?(map.camera.centerCoordinateDistance)
+        }
         var lastRouteID: UUID? = nil
         var lastDestination: Coord? = nil
         var didCenter = false
@@ -341,6 +354,12 @@ struct MapView: UIViewRepresentable {
 
     func updateUIView(_ map: MKMapView, context: Context) {
         context.coordinator.onTap = onTap
+        let zoomBinding = $zoomDistance
+        context.coordinator.onZoomChange = { d in
+            if d > 80 && abs(d - zoomBinding.wrappedValue) / zoomBinding.wrappedValue > 0.08 {
+                DispatchQueue.main.async { zoomBinding.wrappedValue = d }
+            }
+        }
         // Route overlay
         if route?.id != context.coordinator.lastRouteID {
             context.coordinator.lastRouteID = route?.id
@@ -364,7 +383,7 @@ struct MapView: UIViewRepresentable {
         }
         // Follow camera
         if follow, let l = loc.location {
-            let cam = MKMapCamera(lookingAtCenter: l.coordinate, fromDistance: 900,
+            let cam = MKMapCamera(lookingAtCenter: l.coordinate, fromDistance: max(120, zoomDistance),
                                   pitch: 0, heading: headingUp ? loc.heading : 0)
             map.setCamera(cam, animated: true)
             context.coordinator.didCenter = true
@@ -404,6 +423,7 @@ struct ContentView: View {
     @State var destination: Coord? = nil
     @State var headingUp = true
     @State var follow = false
+    @State var zoomDistance: Double = 900
     @State var riding = false
     @State var targetKm: Double = 60
     @State var busy = false
@@ -416,7 +436,8 @@ struct ContentView: View {
     var body: some View {
         ZStack(alignment: .top) {
             MapView(loc: loc, route: route, destination: destination,
-                    headingUp: headingUp, follow: follow || riding) { tapped in
+                    headingUp: headingUp, follow: follow || riding,
+                    zoomDistance: $zoomDistance) { tapped in
                 if panel == .route && !riding { destination = tapped }
             }
             .ignoresSafeArea()
@@ -450,6 +471,19 @@ struct ContentView: View {
                     Text("Location is off for Moto GPS. Settings → Privacy → Location Services → Moto GPS → While Using.")
                         .font(.footnote).foregroundColor(.white)
                         .padding(10).background(Color.red.opacity(0.85)).cornerRadius(12)
+                }
+                HStack {
+                    Spacer()
+                    VStack(spacing: 8) {
+                        Button { zoomDistance = max(120, zoomDistance / 1.6) } label: {
+                            Image(systemName: "plus").font(.title2.bold()).foregroundColor(.white)
+                                .frame(width: 52, height: 52).background(Color.black.opacity(0.72)).cornerRadius(16)
+                        }
+                        Button { zoomDistance = min(20000, zoomDistance * 1.6) } label: {
+                            Image(systemName: "minus").font(.title2.bold()).foregroundColor(.white)
+                                .frame(width: 52, height: 52).background(Color.black.opacity(0.72)).cornerRadius(16)
+                        }
+                    }
                 }
                 Spacer()
                 bottomPanel
