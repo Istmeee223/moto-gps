@@ -94,7 +94,7 @@ enum Geo {
             var hit = false
             for dx in -1...1 { for dy in -1...1 {
                 for q in grid["\(gx + dx),\(gy + dy)"] ?? [] {
-                    if s.dist - q.dist > 1.0 && haversineKm(s.p, q.p) < 0.04 { hit = true; break }
+                    if s.dist - q.dist > 0.5 && haversineKm(s.p, q.p) < 0.04 { hit = true; break }
                 }
                 if hit { break }
             }; if hit { break } }

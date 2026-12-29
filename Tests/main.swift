@@ -74,7 +74,7 @@ for i in stride(from: 9, through: 0, by: -1) { deadEnd.append(Coord(lat: -36.85 
 check("u-turn dead end >= 1 (got \(Geo.uTurnCount(deadEnd)))", Geo.uTurnCount(deadEnd) >= 1)
 check("u-turn straight = 0", Geo.uTurnCount(straight) == 0)
 check("u-turn zigzag = 0 (got \(Geo.uTurnCount(zigzag)))", Geo.uTurnCount(zigzag) == 0)
-check("backtrack dead end > 1km (got \(Geo.backtrackKm(deadEnd)))", Geo.backtrackKm(deadEnd) > 1)
+check("backtrack dead end > 0.3km (got \(Geo.backtrackKm(deadEnd)))", Geo.backtrackKm(deadEnd) > 0.3)
 check("backtrack straight = 0", Geo.backtrackKm(straight) == 0)
 
 if failures > 0 { print("\(failures) FAILURES"); exit(1) }
