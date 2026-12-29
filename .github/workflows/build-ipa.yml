@@ -1,0 +1,67 @@
+name: Build MotoGPS IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Swift version
+        run: swiftc --version && xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Run pure-logic tests (host)
+        run: |
+          swiftc -O -o /tmp/geotests Sources/Geo.swift Tests/main.swift
+          /tmp/geotests
+
+      - name: Build unsigned iOS app
+        run: |
+          set -euxo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p Payload/MotoGPS.app
+          swiftc -O -whole-module-optimization \
+            -target arm64-apple-ios15.0 \
+            -sdk "$SDK" \
+            -parse-as-library \
+            -o Payload/MotoGPS.app/MotoGPS \
+            Sources/Geo.swift Sources/MotoGPS.swift
+          cp Info.plist Payload/MotoGPS.app/Info.plist
+          swift scripts/make-icon.swift Payload/MotoGPS.app/AppIcon60x60@3x.png
+          chmod +x Payload/MotoGPS.app/MotoGPS
+          file Payload/MotoGPS.app/MotoGPS
+          ls -la Payload/MotoGPS.app
+
+      - name: Package IPA
+        run: |
+          set -euxo pipefail
+          zip -r MotoGPS.ipa Payload
+          ls -lh MotoGPS.ipa
+          unzip -l MotoGPS.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotoGPS-ipa
+          path: MotoGPS.ipa
+
+      - name: Publish IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euxo pipefail
+          if gh release view v1.0 >/dev/null 2>&1; then
+            gh release upload v1.0 MotoGPS.ipa --clobber
+          else
+            gh release create v1.0 MotoGPS.ipa \
+              --title "Moto GPS v1.0" \
+              --notes "Unsigned MotoGPS.ipa for TrollStore install (iOS 15.0+). Curvy loop generator, crash detection + SOS, lean angle, ride recording, GPX export. No voice, no accounts, no API keys. See README for install steps and limits."
+          fi
+          gh release view v1.0 --json url,assets
